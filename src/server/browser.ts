@@ -206,6 +206,22 @@ export class Browsers {
                 return;
             }
 
+            // Shared, the browser's own pages (chrome://settings/help, to say an update waits) open in the pages'
+            // context once someone types, in front of a page, which hides it: close them.
+            if (
+                this.#shared &&
+                method !== "Target.targetDestroyed" &&
+                info.type === "page" &&
+                /^chrome:\/\//i.test(String(info.url ?? "")) &&
+                ![...this.#pages.values()].some((page) => page.targetId === info.targetId)
+            ) {
+                void chromium.connection
+                    .send("Target.closeTarget", { targetId: info.targetId })
+                    .catch(() => {});
+
+                return;
+            }
+
             for (const [id, page] of this.#pages) {
                 // A page closed by its own script (window.close()) is gone, with its browser context.
                 if (method === "Target.targetDestroyed" && info.targetId === page.targetId) {
