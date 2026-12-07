@@ -646,8 +646,9 @@ export class BrowserPage {
     }
 
     /**
-     * Shared, a page can end up behind another tab of its window, where it is hidden and draws no frames: while someone
-     * watches, bring it to the front, at most every 2 seconds.
+     * Shared, a page can end up hidden behind another tab of its window, where it draws no frames: while someone watches,
+     * check at most every 2 seconds, and bring a hidden page to the front. Chrome then casts at the window's own size, so
+     * the page's size is set again and the cast starts again.
      */
     async #toFront(): Promise<void> {
         if (!this.#shared || this.closed || Date.now() - this.#frontAt < 2000) {
@@ -655,7 +656,21 @@ export class BrowserPage {
         }
 
         this.#frontAt = Date.now();
+        const state = (await this.#send("Runtime.evaluate", {
+            expression: "document.visibilityState",
+            returnByValue: true,
+        }).catch(() => undefined)) as { result?: { value?: unknown } } | undefined;
+
+        if (state?.result?.value !== "hidden") {
+            return;
+        }
+
         await this.#send("Page.bringToFront").catch(() => {});
+        await this.#applyViewport().catch(() => {});
+
+        if (this.#casting) {
+            await this.#stopCast();
+        }
     }
 
     async #startCast(): Promise<void> {
