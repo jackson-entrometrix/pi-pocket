@@ -114,11 +114,14 @@ export function keyEvents(
         text = undefined;
     }
 
+    // Local change: a modifier key alone with a native key code makes Chrome on a Mac open chrome://settings/help,
+    // which in a shared context covers the page. Pages read `key`, `code`, and the Windows key code.
+    const modifier = ["Shift", "Control", "Alt", "Meta"].includes(key);
     const base = {
         key,
         code,
         windowsVirtualKeyCode: keyCode,
-        nativeVirtualKeyCode: keyCode,
+        ...(modifier ? {} : { nativeVirtualKeyCode: keyCode }),
         modifiers,
     };
     const command = (modifiers & 6) !== 0 ? COMMANDS[key.toLowerCase()] : undefined;
