@@ -156,6 +156,8 @@ export class BrowserPage {
     readonly #session: string;
     readonly #target: string;
     readonly #context: string;
+    /** Local change: the page shares the browser's own context with every other conversation's page. */
+    readonly #shared: boolean;
     readonly #baseAgent: string;
     readonly #brand: { name: string; version: string } | undefined;
     readonly #changed: () => void;
@@ -195,6 +197,7 @@ export class BrowserPage {
         session: string;
         target: string;
         context: string;
+        shared?: boolean;
         userAgent: string;
         /** The browser's name and full version: its client hints name them, as its user agent does. */
         brand?: { name: string; version: string };
@@ -207,6 +210,7 @@ export class BrowserPage {
         this.#session = options.session;
         this.#target = options.target;
         this.#context = options.context;
+        this.#shared = options.shared === true;
         this.#baseAgent = options.userAgent;
         this.#brand = options.brand;
         this.#viewport = options.viewport;
@@ -217,6 +221,10 @@ export class BrowserPage {
 
     get targetId(): string {
         return this.#target;
+    }
+
+    get shared(): boolean {
+        return this.#shared;
     }
 
     get contextId(): string {
@@ -495,6 +503,8 @@ export class BrowserPage {
         if (
             (info.subtype ?? "") !== "" ||
             (info.openerId !== undefined && info.openerId !== this.#target) ||
+            // In a shared context, a tab with no opener is another conversation's page, not this one's popup.
+            (this.#shared && info.openerId === undefined) ||
             this.#handled.has(id)
         ) {
             return;
