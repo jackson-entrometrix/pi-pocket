@@ -215,9 +215,15 @@ export class Browsers {
                 /^chrome:\/\//i.test(String(info.url ?? "")) &&
                 ![...this.#pages.values()].some((page) => page.targetId === info.targetId)
             ) {
+                // Shown again, a page casts at its window's size until its own size is set again.
                 void chromium.connection
                     .send("Target.closeTarget", { targetId: info.targetId })
-                    .catch(() => {});
+                    .catch(() => {})
+                    .then(async () => {
+                        for (const page of this.#pages.values()) {
+                            await page.setViewport(page.state(true).viewport).catch(() => {});
+                        }
+                    });
 
                 return;
             }
