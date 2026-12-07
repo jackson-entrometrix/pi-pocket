@@ -38,6 +38,12 @@ export interface BrowsersOptions {
     log?(line: string): void;
     /** A page nobody used or watched for this long closes. */
     idleMs?: number;
+    /**
+     * Local change: every page in the browser's own context, so all conversations share one set of cookies and storage,
+     * kept in the profile between restarts. Default: `PI_POCKET_BROWSER_SHARED=1`. Otherwise each page has a context of
+     * its own, forgotten when it closes.
+     */
+    shared?: boolean;
 }
 
 /**
@@ -58,10 +64,12 @@ export class Browsers {
     #closing = false;
     /** Counts every closeAll: a page that began opening before one must not open after it. */
     #generation = 0;
+    readonly #shared: boolean;
 
     constructor(options: BrowsersOptions) {
         this.#options = options;
         this.#executable = options.executable;
+        this.#shared = options.shared ?? process.env.PI_POCKET_BROWSER_SHARED === "1";
         this.#reaper = setInterval(() => this.#reap(), 60_000);
         this.#reaper.unref();
     }
@@ -274,19 +282,38 @@ export class Browsers {
 
         const chromium = await this.#browser();
         const connection = chromium.connection;
-        const { browserContextId } = await connection.send("Target.createBrowserContext", {
-            disposeOnDetach: false,
-        });
+        // Shared: the browser's own context, which keeps its cookies in the profile. It has no id to create, and is never
+        // disposed: its tabs close one by one.
+        const own = this.#shared
+            ? undefined
+            : (
+                  await connection.send("Target.createBrowserContext", {
+                      disposeOnDetach: false,
+                  })
+              ).browserContextId;
+        let browserContextId = own;
+        let targetId: string | undefined;
         let page: BrowserPage | undefined;
 
         try {
             await connection
-                .send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId })
+                .send("Browser.setDownloadBehavior", {
+                    behavior: "deny",
+                    ...(own === undefined ? {} : { browserContextId: own }),
+                })
                 .catch(() => {});
-            const { targetId } = await connection.send("Target.createTarget", {
+            ({ targetId } = await connection.send("Target.createTarget", {
                 url: "about:blank",
-                browserContextId,
-            });
+                // Shared, a window of its own: a tab behind another one is hidden, and its page stops drawing.
+                ...(own === undefined ? { newWindow: true } : { browserContextId: own }),
+            }));
+
+            if (browserContextId === undefined) {
+                const { targetInfo } = await connection.send("Target.getTargetInfo", { targetId });
+
+                browserContextId = String(targetInfo.browserContextId);
+            }
+
             const { sessionId } = await connection.send("Target.attachToTarget", {
                 targetId,
                 flatten: true,
@@ -296,8 +323,9 @@ export class Browsers {
                 conversationId,
                 connection,
                 session: sessionId,
-                target: targetId,
-                context: browserContextId,
+                target: targetId ?? "",
+                context: browserContextId ?? "",
+                shared: own === undefined,
                 userAgent: chromium.userAgent,
                 brand: { name: chromium.brand, version: chromium.version },
                 viewport: viewportFrom(saved?.viewport) ??
@@ -327,9 +355,14 @@ export class Browsers {
             return page;
         } catch (error) {
             page?.close();
-            void connection
-                .send("Target.disposeBrowserContext", { browserContextId })
-                .catch(() => {});
+
+            if (own !== undefined) {
+                void connection
+                    .send("Target.disposeBrowserContext", { browserContextId: own })
+                    .catch(() => {});
+            } else if (targetId !== undefined) {
+                void connection.send("Target.closeTarget", { targetId }).catch(() => {});
+            }
 
             throw error;
         }
@@ -359,8 +392,12 @@ export class Browsers {
         this.#changed(conversationId);
         const chromium = await this.#chromium?.catch(() => undefined);
 
+        // A shared page closes its own tab: the context, with everyone's cookies, stays.
         await chromium?.connection
-            .send("Target.disposeBrowserContext", { browserContextId: page.contextId })
+            .send(
+                page.shared ? "Target.closeTarget" : "Target.disposeBrowserContext",
+                page.shared ? { targetId: page.targetId } : { browserContextId: page.contextId },
+            )
             .catch(() => {});
     }
 
@@ -392,6 +429,15 @@ export class Browsers {
 
         if (chromium === undefined) {
             return;
+        }
+
+        // Shared, the browser closes itself first, which writes its cookies to the profile: killed, it loses the newest.
+        if (this.#shared && !chromium.connection.closed) {
+            await Promise.race([
+                chromium.connection.send("Browser.close").catch(() => {}),
+                wait(3000),
+            ]);
+            await Promise.race([chromium.exited, wait(3000)]);
         }
 
         chromium.kill();
