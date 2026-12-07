@@ -158,6 +158,8 @@ export class BrowserPage {
     readonly #context: string;
     /** Local change: the page shares the browser's own context with every other conversation's page. */
     readonly #shared: boolean;
+    /** When a shared page was last brought to the front of its window. */
+    #frontAt = 0;
     readonly #baseAgent: string;
     readonly #brand: { name: string; version: string } | undefined;
     readonly #changed: () => void;
@@ -643,6 +645,19 @@ export class BrowserPage {
         timer.unref();
     }
 
+    /**
+     * Shared, a page can end up behind another tab of its window, where it is hidden and draws no frames: while someone
+     * watches, bring it to the front, at most every 2 seconds.
+     */
+    async #toFront(): Promise<void> {
+        if (!this.#shared || this.closed || Date.now() - this.#frontAt < 2000) {
+            return;
+        }
+
+        this.#frontAt = Date.now();
+        await this.#send("Page.bringToFront").catch(() => {});
+    }
+
     async #startCast(): Promise<void> {
         if (this.#casting || this.closed) {
             return;
@@ -697,6 +712,7 @@ export class BrowserPage {
         this.#watchers++;
 
         try {
+            await this.#toFront();
             await this.#startCast();
 
             if (this.#frame !== undefined && this.#frame.seq > after) {
