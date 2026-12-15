@@ -1150,7 +1150,8 @@ kbd {
     }
 }
 
-:root[data-rail="on"] .resize-handle {
+/* Local change: only the sidebar's handle goes with the rail; the Browser and Files panels keep theirs. */
+:root[data-rail="on"] .resize-handle:not(.browser-resize, .files-resize) {
     display: none;
 }
 
